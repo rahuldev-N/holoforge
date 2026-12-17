@@ -230,6 +230,35 @@ Some fun directions if you want a project:
 
 If you build something with it, open an issue and show it off. That would make my day. 😄
 
+## ☕ Support the project
+
+HoloForge is free and always will be. If it made you smile or helped you learn, a small tip keeps me building more fun stuff. Totally optional, and a ⭐ star on the repo helps a lot too!
+
+<table>
+<tr>
+<td align="center" width="260">
+<img src="docs/donate-usdt-bep20.png" width="220" alt="QR code for USDT donations on BNB Smart Chain (BEP20)">
+</td>
+<td>
+
+**USDT (Tether)**
+
+**Network:** BNB Smart Chain **(BEP20)** only
+
+**Address:**
+```
+0x642408a19981659d84ccb6d12ed6558be85beb16
+```
+
+⚠️ **Please read before sending:**
+- Send **USDT on BEP20 (BSC) only.** Other coins, other networks (TRC20, ERC20…) or NFTs sent here will be **lost forever**.
+- Always **copy-paste** the full address or scan the QR. Never type it by hand, and never copy it from your wallet's transaction history (scammers plant look-alike addresses there).
+- Crypto payments can't be reversed. Double-check before you confirm.
+
+</td>
+</tr>
+</table>
+
 ## Contributing
 
 Beginners welcome! See [CONTRIBUTING.md](CONTRIBUTING.md). Small PRs and "this didn't work on my webcam" issues are both very helpful.
