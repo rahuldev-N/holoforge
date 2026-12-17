@@ -24,7 +24,7 @@ Use it as a starting point and build your own thing on top. 🛠️
 
 </div>
 
----
+----
 
 ## What is this?
 
