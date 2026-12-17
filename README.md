@@ -12,7 +12,7 @@
 A small *just-for-fun* beginner project: webcam + hand tracking + three.js.
 Use it as a starting point and build your own thing on top. 🛠️
 
-### [▶ Try the live demo](https://holoforge-ar.netlify.app)
+### [▶ Try the live demo](https://rahuldev-n.github.io/holoforge/)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-5ef2ff?style=flat-square)
 ![No build step](https://img.shields.io/badge/build%20step-none-5ef2ff?style=flat-square)
@@ -49,7 +49,7 @@ Everything (three.js, MediaPipe, the hand model) is bundled in this repo and run
 
 ## Quick start
 
-1. **Just want to play?** Open the **[live demo](https://holoforge-ar.netlify.app)** in Chrome or Edge on a laptop with a webcam, pick an object, and allow the camera.
+1. **Just want to play?** Open the **[live demo](https://rahuldev-n.github.io/holoforge/)** in Chrome or Edge on a laptop with a webcam, pick an object, and allow the camera.
 2. **Want to hack on it?** Clone this repo and serve the folder (steps below). Edit any file and refresh. That's the whole workflow.
 
 ---
