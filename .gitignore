@@ -1,0 +1,7 @@
+.netlify/
+.DS_Store
+Thumbs.db
+node_modules/
+_test/
+REDDIT_POST.md
+*.zip

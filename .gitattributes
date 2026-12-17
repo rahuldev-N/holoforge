@@ -1,0 +1,7 @@
+# Language stats: count HoloForge's own code, not bundled libraries or binaries
+vendor/** linguist-vendored
+models/** linguist-vendored -diff
+docs/** linguist-documentation
+*.task binary
+*.tflite binary
+*.wasm binary

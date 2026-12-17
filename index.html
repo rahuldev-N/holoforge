@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>HoloForge — hand-tracked holograms</title>
+<meta name="claude:search" content="HoloForge is a webcam augmented-reality hologram lab. Pick an object such as a GPU, jet engine, rocket engine or human anatomy, and it floats over your camera feed as a glowing hologram you grab, rotate, explode and inspect with bare-hand pinch gestures, like a sci-fi holographic workbench. Every object runs a live simulation with gauges.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<input type="file" id="fileIn" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg,.webp,.ktx2" multiple hidden>
+<div id="drop" class="hidden"><div><b>Drop to import</b><span>.glb, or .gltf with its .bin and textures</span></div></div>
+<div id="stage"></div>
+<canvas id="overlay"></canvas>
+
+<!-- Launcher -->
+<section id="launcher" class="screen">
+  <div class="launch-inner">
+    <header class="brand-row">
+      <div class="logo"><span class="logo-mark"></span>HOLOFORGE</div>
+      <p class="tag">Choose an object. Your camera turns into a holographic workbench: pinch to grab, spread your hands to disassemble, and pull any part close to study it.</p>
+    </header>
+    <div id="grid" class="grid"></div>
+    <footer class="launch-foot">
+      <label class="chk"><input type="checkbox" id="optMouse"> Mouse / touch only (no camera)</label>
+      <label class="chk"><input type="checkbox" id="optRear"> Use rear camera (phones)</label>
+      <span class="muted">Camera frames never leave your device. Hand tracking runs locally on your GPU.</span>
+    </footer>
+  </div>
+</section>
+
+<!-- Loader -->
+<section id="loader" class="screen hidden">
+  <div class="load-box">
+    <div class="ring"></div>
+    <div id="loadText">Initialising…</div>
+    <div class="bar"><i id="loadBar"></i></div>
+  </div>
+</section>
+
+<!-- HUD -->
+<section id="hud" class="hidden">
+  <div class="top">
+    <div class="title-block">
+      <div class="logo small"><span class="logo-mark"></span>HOLOFORGE</div>
+      <div id="objName" class="obj-name">—</div>
+      <div id="status" class="status"><i></i><span>Tracking</span></div>
+    </div>
+    <div class="top-btns">
+      <button class="btn" id="bMode" data-pinch title="H">Holo</button>
+      <button class="btn" id="bBloom" data-pinch title="B">Glow on</button>
+      <button class="btn on" id="bFlip" data-pinch title="F">Mirror on</button>
+      <button class="btn" id="bOcc" data-pinch title="O">Occlusion off</button>
+      <button class="btn" id="bSound" data-pinch title="M">Sound off</button>
+      <button class="btn" id="bHelp" data-pinch>Gestures</button>
+      <button class="btn accent" id="bBack" data-pinch>Objects</button>
+    </div>
+  </div>
+
+  <aside id="simPanel" class="panel left">
+    <div class="panel-h"><span>Live simulation</span><button class="btn tiny" id="bPause" data-pinch>Pause</button></div>
+    <div id="simControls"></div>
+    <canvas id="graph" width="560" height="160"></canvas>
+    <div id="readouts" class="readouts"></div>
+  </aside>
+
+  <aside id="infoPanel" class="panel right hidden">
+    <div class="panel-h"><span id="infoKicker">Part</span><span id="infoState" class="pill">—</span></div>
+    <h2 id="infoName">—</h2>
+    <p id="infoText"></p>
+    <dl id="infoSpecs"></dl>
+  </aside>
+
+  <div class="dock">
+    <button class="btn big" id="bExplode" data-pinch title="E">Disassemble</button>
+    <button class="btn big" id="bAssemble" data-pinch title="R">Reassemble</button>
+    <label class="slider" data-pinch><span>Cutaway</span><input type="range" id="cut" min="0" max="1" step="0.001" value="0"></label>
+    <label class="slider" data-pinch><span>Explode</span><input type="range" id="exp" min="0" max="1" step="0.001" value="0"></label>
+    <button class="btn big" id="bReset" data-pinch title="0">Reset view</button>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <div id="fps" class="fps"></div>
+</section>
+
+<!-- Help -->
+<section id="help" class="screen hidden">
+  <div class="help-card">
+    <h2>Gesture controls</h2>
+    <div class="help-grid">
+      <div><b>Pinch</b> (thumb + index) on a part<span>Grab it. Move your hand to carry it, twist your wrist to turn it, push towards the camera for depth. Let go with a flick to throw it.</span></div>
+      <div><b>Pinch empty space</b><span>Spin the whole hologram. It keeps its momentum when you let go.</span></div>
+      <div><b>Pinch with both hands</b><span>Scale, turn and move the hologram, as on a headset.</span></div>
+      <div><b>Two open palms, spread apart</b><span>Disassemble (exploded view). Bring your palms together to close it.</span></div>
+      <div><b>Thumb + middle finger</b> on a part<span>Inspect: the part flies to you, enlarged, with full specs. Repeat the gesture to send it back.</span></div>
+      <div><b>Hold a fist</b><span>Reassemble everything and leave inspect mode.</span></div>
+      <div><b>Hold a peace sign</b><span>Pause or resume the simulation.</span></div>
+      <div><b>Pinch a button or slider</b><span>Every control on screen works hands-free.</span></div>
+      <div><b>Mirror (F)</b><span>Selfie view: your right hand appears on the right. If your webcam already flips its picture and your hands look swapped, press Mirror. The choice is remembered for that camera.</span></div>
+      <div><b>Hand occlusion</b><span>Your real hand hides the hologram wherever it is in front of it, and the hologram covers your hand when you reach behind it. Toggle with the Occlusion button (O).</span></div>
+    </div>
+    <h3>Mouse / touch</h3>
+    <p class="muted">Import your own model: drop a .glb/.gltf file on any screen. · Drag a part to move it · wheel while dragging = depth · drag empty space = rotate · wheel = scale · right-drag = move · double-click a part = inspect · two fingers = scale/rotate · keys: E explode, R reassemble, Space pause, H render mode, Esc exit inspect.</p>
+    <button class="btn accent big" id="bHelpClose" data-pinch>Got it</button>
+  </div>
+</section>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
