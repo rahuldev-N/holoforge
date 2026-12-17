@@ -39,11 +39,14 @@ class PointFilter {
 
 // ---------------------------------------------------------------- tuning
 export const TUNE = {
-  pinchOn: 0.30, pinchOff: 0.46,      // thumb-tip ↔ finger-tip distance / palm length (metric world landmarks)
+  pinchOn: 0.32, pinchOff: 0.48,      // thumb-tip ↔ finger-tip distance / palm length (metric world landmarks)
   curlIn: 1.22, curlOut: 1.58,        // fingertip-to-wrist / knuckle-to-wrist
-  lostGraceMs: 260,                    // keep a hand (and its grab) alive through brief dropouts
+  lostGraceMs: 420,                    // keep a hand alive through brief dropouts…
+  holdGraceMs: 900,                    // …and much longer while it is holding something (edges, blur, occlusion)
+  graceDetections: 3,                  // never retire a hand before this many detection intervals have passed
+  blurSpeed: 1.1,                      // palm speed (frame-widths/s) above which release needs a clearer open
   follow: 0.016,                       // render-rate follow time-constant (s)
-  lead: 0.012, predictMax: 0.05,       // motion prediction between camera frames (s)
+  lead: 0.012, predictMax: 0.06,       // motion prediction between camera frames (s)
   hfov: 64,                            // assumed webcam horizontal FOV (deg)
 };
 
@@ -76,18 +79,68 @@ export class HandTracker {
   constructor(video) {
     this.video = video; this.hands = []; this.ready = false; this.lastVT = -1;
     this.latency = 0; this.detectFps = 0; this._fpsN = 0; this._fpsT = 0; this.mirror = true;
+    this.mode = 'main'; this.worker = null; this.busy = false; this.pending = null; this.detInterval = 1 / 30; this._lastRes = 0;
+    this.rec = null;   // tracking recorder (landmarks only, never images)
     this.synthetic = null; // test hook: array of fake results
   }
 
   async init(onProgress = () => {}) {
+    if (!new URLSearchParams(location.search).has('mainthread') && typeof Worker !== 'undefined' && typeof createImageBitmap === 'function') {
+      try { await this.initWorker(onProgress); return; } catch (e) { console.warn('worker tracking unavailable, using main thread', e); this.worker?.terminate(); this.worker = null; }
+    }
+    await this.initMain(onProgress);
+  }
+  initWorker(onProgress) {
+    onProgress('Starting background hand tracker…', 0.15);
+    const u = p => new URL(p, import.meta.url).href;
+    const w = this.worker = new Worker(u('./trackworker.js'), { type: 'module' });
+    return new Promise((res, rej) => {
+      const to = setTimeout(() => rej(new Error('worker init timeout')), 90000);
+      w.onerror = e => { clearTimeout(to); rej(e.error || new Error(e.message || 'worker error')); };
+      w.onmessage = ({ data: m }) => {
+        if (m.type === 'ready') { clearTimeout(to); this.delegate = m.delegate; this.mode = 'worker'; this.ready = true; w.onmessage = ev => this.onWorker(ev.data); onProgress('Hand model ready', 0.9); res(); }
+        else if (m.type === 'error') { clearTimeout(to); rej(new Error(m.message)); }
+      };
+      onProgress('Loading hand model (7.8 MB)…', 0.45);
+      w.postMessage({ type: 'init', bundle: u('../vendor/mediapipe/vision_bundle.mjs'), wasm: u('../vendor/mediapipe/wasm'), model: u('../models/hand_landmarker.task'), delegates: new URLSearchParams(location.search).has('workercpu') ? ['CPU'] : ['GPU', 'CPU'], conf: this.conf() });
+    });
+  }
+  onWorker(m) {
+    if (m.type === 'switched') {
+      if (m.delegate) this.delegate = m.delegate; else console.warn('engine switch failed', m.message);
+      this.switching = false; this.busy = false; return;
+    }
+    if (m.type !== 'result') return;
+    this.busy = false;
+    if (m.error) { console.warn(m.error); return; }
+    this.latency += (m.ms - this.latency) * 0.1; this._fpsN++;
+    this.benchmark(m.ms);
+    this.pending = m;   // ingested on the next render frame, stamped with its capture time
+  }
+  // Pick the faster engine for THIS device: on many laptops the GPU is busy drawing the hologram,
+  // and the CPU engine (in this background thread) is actually quicker. Measured, not guessed.
+  benchmark(ms) {
+    const B = this.bench || (this.bench = { GPU: [], CPU: [], done: !!new URLSearchParams(location.search).has('workercpu') });
+    if (B.done || this.switching) return;
+    const cur = B[this.delegate]; if (!cur) { B.done = true; return; }
+    cur.push(ms); if (cur.length < 32) return;
+    const med = a => a.slice(8).sort((x, y) => x - y)[Math.floor((a.length - 8) / 2)];   // skip warm-up
+    const other = this.delegate === 'GPU' ? 'CPU' : 'GPU';
+    if (!B[other].length) { this.switchTo(other); return; }
+    B.done = true; B.result = { GPU: med(B.GPU), CPU: med(B.CPU) };
+    const best = B.result.GPU <= B.result.CPU * 0.9 ? 'GPU' : 'CPU';   // prefer CPU on ties: it leaves the GPU to rendering
+    if (best !== this.delegate) this.switchTo(best);
+  }
+  switchTo(delegate) { this.switching = true; this.busy = true; this.worker.postMessage({ type: 'delegate', delegate }); }
+  conf() { return { minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.4 }; }
+  async initMain(onProgress) {
     onProgress('Loading hand-tracking runtime…', 0.15);
     const { FilesetResolver, HandLandmarker } = await import('../vendor/mediapipe/vision_bundle.mjs');
     const fileset = await FilesetResolver.forVisionTasks(new URL('../vendor/mediapipe/wasm', import.meta.url).href);
     onProgress('Loading hand model (7.8 MB)…', 0.45);
     const make = (delegate) => HandLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: new URL('../models/hand_landmarker.task', import.meta.url).href, delegate },
-      runningMode: 'VIDEO', numHands: 2,
-      minHandDetectionConfidence: 0.55, minHandPresenceConfidence: 0.55, minTrackingConfidence: 0.5,
+      runningMode: 'VIDEO', numHands: 2, ...this.conf(),
     });
     try { this.lmk = await make('GPU'); this.delegate = 'GPU'; }
     catch (e) { console.warn('GPU delegate failed, using CPU', e); this.lmk = await make('CPU'); this.delegate = 'CPU'; }
@@ -97,8 +150,17 @@ export class HandTracker {
 
   // Called every render frame. Runs detection only when the camera produced a new frame.
   update(nowMs) {
-    let res = null;
+    let res = null, capMs = nowMs;
     if (this.synthetic) { res = this.synthetic(nowMs); }
+    else if (this.mode === 'worker') {
+      if (this.pending) { res = this.pending; capMs = res.ts; this.pending = null; }
+      if (this.ready && !this.busy && this.video.readyState >= 2 && this.video.currentTime !== this.lastVT) {
+        this.lastVT = this.video.currentTime; this.busy = true;
+        const ts = performance.now();
+        createImageBitmap(this.video).then(bitmap => this.worker.postMessage({ type: 'frame', bitmap, ts }, [bitmap]))
+          .catch(e => { this.busy = false; console.warn(e); });
+      }
+    }
     else if (this.ready && this.video.readyState >= 2 && this.video.currentTime !== this.lastVT) {
       this.lastVT = this.video.currentTime;
       const t0 = performance.now();
@@ -107,20 +169,32 @@ export class HandTracker {
       this._fpsN++;
     }
     if (nowMs - this._fpsT > 1000) { this.detectFps = this._fpsN * 1000 / (nowMs - this._fpsT); this._fpsN = 0; this._fpsT = nowMs; }
-    if (res) this.ingest(res, nowMs);
-    // retire hands that are gone
-    this.hands = this.hands.filter(h => nowMs - h.lastSeen < TUNE.lostGraceMs);
+    if (res) {
+      if (this._lastRes) this.detInterval += (Math.min(1, (capMs - this._lastRes) / 1000) - this.detInterval) * 0.2;
+      this._lastRes = capMs;
+      if (this.rec) this.rec.push({ t: +capMs.toFixed(1), L: (res.landmarks || []).map(h => h.map(p => [+p.x.toFixed(5), +p.y.toFixed(5), +p.z.toFixed(5)])), W: (res.worldLandmarks || []).map(h => h.map(p => [+p.x.toFixed(5), +p.y.toFixed(5), +p.z.toFixed(5)])) });
+      this.ingest(res, nowMs, capMs);
+    }
+    // retire hands that are gone. Grace scales with the detection rate (slow laptops), and is
+    // much longer for a hand that is holding something, so a grab survives edges and motion blur.
+    const base = Math.max(TUNE.lostGraceMs, TUNE.graceDetections * this.detInterval * 1000);
+    this.hands = this.hands.filter(h => nowMs - h.lastSeen < (h.pinch || h.mid ? Math.max(TUNE.holdGraceMs, base * 2) : base));
   }
 
-  ingest(res, nowMs) {
-    const t = nowMs / 1000;
+  ingest(res, nowMs, capMs = nowMs) {
+    const t = capMs / 1000;
     const L = res.landmarks || [], W = res.worldLandmarks || [], H = res.handedness || res.handednesses || [];
     const used = new Set();
     for (let k = 0; k < L.length; k++) {
       const lm = L[k], wl = W[k]; if (!lm || !wl) continue;
-      // match to an existing hand by wrist proximity → stable identities (and grabs) across frames
-      let best = null, bd = 0.22;
-      for (const h of this.hands) { if (used.has(h)) continue; const d = Math.hypot(h.lm[0] - lm[0].x, h.lm[1] - lm[0].y); if (d < bd) { bd = d; best = h; } }
+      // match to an existing hand by wrist proximity → stable identities (and grabs) across frames;
+      // a hand that is holding something is allowed to reappear farther away after a dropout
+      let best = null, bd = Infinity;
+      for (const h of this.hands) {
+        if (used.has(h)) continue;
+        const d = Math.hypot(h.lm[0] - lm[0].x, h.lm[1] - lm[0].y), lim = (h.pinch || h.mid) ? 0.4 : 0.22;
+        if (d < lim && d < bd) { bd = d; best = h; }
+      }
       if (!best) { best = new Hand(); this.hands.push(best); }
       used.add(best);
       const rawL = new Float32Array(63), rawW = new Float32Array(63);
@@ -130,16 +204,27 @@ export class HandTracker {
       if (!best.prevLm.some(v => v)) best.prevLm.set(best.lm);
       best.label = H[k]?.[0]?.categoryName || '';
       best.lastSeen = nowMs;
-      this.features(best, nowMs);
+      this.features(best, nowMs, t);
     }
   }
 
   // ---------------------------------------------------------------- gesture features
-  features(h, nowMs) {
-    const w = h.wl;
+  features(h, nowMs, t = nowMs / 1000) {
+    const w = h.wl, L = h.lm;
     const palm = Math.max(1e-4, dist3(w, 0, 9));
-    h.pinchRatio = dist3(w, 4, 8) / palm;
-    h.midRatio = dist3(w, 4, 12) / palm;
+    // Pinch from two independent estimates: metric 3D (robust to hand angle) and image 2D (robust to
+    // 3D-estimation noise when the palm faces the camera). Take the smaller: a real pinch shows up in at
+    // least one, and the 2D one is only trusted when the palm is not edge-on (it would read "closed" then).
+    const vw = this.video.videoWidth || 1280, vh = this.video.videoHeight || 720;
+    const d2 = (i, j) => Math.hypot((L[i * 3] - L[j * 3]) * vw, (L[i * 3 + 1] - L[j * 3 + 1]) * vh);
+    const palm2 = Math.max(1, d2(0, 9)), width2 = d2(5, 17), widthW = Math.max(1e-4, dist3(w, 5, 17));
+    const faceOn = Math.min(1, (width2 / palm2) / (widthW / palm));          // ≈1 facing camera, →0 edge-on
+    const r3 = dist3(w, 4, 8) / palm, r2 = d2(4, 8) / palm2, m3 = dist3(w, 4, 12) / palm, m2 = d2(4, 12) / palm2;
+    h.pinchRatio = faceOn > 0.55 ? Math.min(r3, Math.max(r2, r3 * 0.7)) : r3;
+    h.midRatio = faceOn > 0.55 ? Math.min(m3, Math.max(m2, m3 * 0.7)) : m3;
+    // palm speed in frame-widths per second (motion blur makes fingertips unreliable)
+    const sp = h.detT ? Math.hypot(L[27] - h.prevLm[27], L[28] - h.prevLm[28]) / Math.max(0.008, h.detDt) : 0;
+    h.speed = (h.speed || 0) + (sp - (h.speed || 0)) * 0.5;
     for (let f = 1; f < 5; f++) h.curls[f - 1] = dist3(w, TIP[f], 0) / Math.max(1e-4, dist3(w, MCP[f], 0));
     const [ci, cm, cr, cp] = h.curls;
     const curled = c => c < TUNE.curlIn, ext = c => c > TUNE.curlOut;
@@ -156,13 +241,18 @@ export class HandTracker {
     const { pinchOn, pinchOff } = TUNE;
     h.pinchP = Math.min(1, Math.max(0, (0.95 - h.pinchRatio) / (0.95 - pinchOn)));
     h.midP = Math.min(1, Math.max(0, (0.95 - h.midRatio) / (0.95 - pinchOn)));
+    // slow detection (laptops at 8–15 Hz): one clear frame is enough, waiting for two adds 100+ ms
+    const slow = this.detInterval > 0.07;
     if (!h.pinch) {
       const want = h.pinchRatio < pinchOn && pose !== 'fist' && h.pose !== 'fist' && !h.mid && h.pinchRatio <= h.midRatio;
       h.onN = want ? h.onN + 1 : 0;
-      if (h.onN >= 2 || (want && h.pinchRatio < pinchOn * 0.6)) { h.pinch = true; h.offN = 0; }
+      if (h.onN >= 2 || (want && (slow || h.pinchRatio < pinchOn * 0.6))) { h.pinch = true; h.offN = 0; h.offT = 0; }
     } else {
-      h.offN = h.pinchRatio > pinchOff ? h.offN + 1 : 0;
-      if (h.offN >= 2) { h.pinch = false; h.onN = 0; }
+      // release must be clear and sustained; during fast (blurred) motion it must be clearer still,
+      // so a part is never dropped mid-swing — but a deliberate open-and-flick still throws
+      const off = h.speed > TUNE.blurSpeed ? pinchOff * 1.3 : pinchOff;
+      if (h.pinchRatio > off) { h.offN++; h.offT = h.offT || t; } else { h.offN = 0; h.offT = 0; }
+      if ((h.offN >= 2 && t - h.offT >= 0.05) || h.pinchRatio > pinchOff * 1.9) { h.pinch = false; h.onN = 0; }
     }
     // thumb–middle pinch (inspect) — only when index is clearly not the one pinching
     if (!h.mid) {
@@ -175,7 +265,6 @@ export class HandTracker {
     }
 
     // metric depth from least-foreshortened palm segment:  d = f · L_world / L_image
-    const vw = this.video.videoWidth || 1280, vh = this.video.videoHeight || 720;
     const f = (vw / 2) / Math.tan(THREE.MathUtils.degToRad(TUNE.hfov) / 2);
     let best = Infinity;
     for (const [a, b] of [[0, 5], [0, 17], [5, 17], [0, 9], [5, 9]]) {
@@ -183,7 +272,7 @@ export class HandTracker {
       const Li = Math.hypot((h.lm[a * 3] - h.lm[b * 3]) * vw, (h.lm[a * 3 + 1] - h.lm[b * 3 + 1]) * vh);
       if (Li > 4) best = Math.min(best, f * Lw / Li);
     }
-    if (isFinite(best)) h.depth = h.depthF.filter(THREE.MathUtils.clamp(best, 0.12, 2.5), nowMs / 1000);
+    if (isFinite(best)) h.depth = h.depthF.filter(THREE.MathUtils.clamp(best, 0.12, 2.5), t);
 
     // hand orientation in display space (mirror-aware, always right-handed)
     const mx = this.mirror ? -1 : 1;
@@ -200,7 +289,10 @@ export class HandTracker {
       if (h.firstSample) { h.view.set(h.lm); h.viewDepth = h.depth; h.viewQ.copy(h.q); h.firstSample = false; continue; }
       // dead-reckon between camera frames (removes the 30 Hz staircase); capped so dropouts never overshoot
       const age = Math.min(TUNE.predictMax, Math.max(0, nowMs / 1000 - h.detT) + TUNE.lead);
-      const g = age / h.detDt;
+      // predict only when the hand is actually moving: at rest, extrapolating frame-to-frame noise
+      // would just amplify jitter (smoothstep from 0.05 to 0.3 frame-widths/s)
+      const m = THREE.MathUtils.smoothstep(h.speed || 0, 0.05, 0.3);
+      const g = age / h.detDt * m;
       for (let i = 0; i < 63; i++) h.pred[i] = h.lm[i] + (h.lm[i] - h.prevLm[i]) * g;
       for (let i = 0; i < 63; i++) h.view[i] += (h.pred[i] - h.view[i]) * k;
       h.viewDepth += (h.depth - h.viewDepth) * k;

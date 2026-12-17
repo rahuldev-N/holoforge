@@ -2,7 +2,7 @@
 // Unifies hands, mouse and touch into "pointers" and turns them into hologram manipulation.
 import * as THREE from 'three';
 
-const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
 const PALM = [0, 5, 9, 13, 17];
@@ -19,6 +19,8 @@ export class Interaction {
     this.spin = new THREE.Vector2();
     this.dual = null; this.palms = null; this.inspected = null; this.uiHover = new Map();
     this.depthGain = 1.6;
+    this.gain = 1.4;                // hand motion → hologram motion: small, comfortable moves reach the whole space
+    this._E = 0; this._eChange = 0; this._eDir = 1;
     this.bindMouse();
   }
 
@@ -43,7 +45,10 @@ export class Interaction {
       const useMid = h.mid;
       const f = useMid ? md : ix;
       let ax = 0, ay = 0; for (const i of PALM) { ax += pts[i][0]; ay += pts[i][1]; } ax /= 5; ay /= 5;
-      out.push({ key: 'h' + h.id, kind: 'hand', hand: h, pts, x: (t[0] + f[0]) / 2, y: (t[1] + f[1]) / 2, ax, ay, depth: h.viewDepth, q: h.viewQ, pinch: h.pinch, mid: h.mid, pinchP: Math.max(h.pinchP, h.midP), pose: h.pose });
+      // how close the palm is to the camera frame's edge (tracking fails when fingers leave the frame)
+      const ux = (v[0] + v[27]) / 2, uy = (v[1] + v[28]) / 2, edge = Math.min(ux, 1 - ux, uy, 1 - uy);
+      const side = edge === uy ? 'top' : edge === 1 - uy ? 'bottom' : ((edge === ux) !== st.mirror ? 'left' : 'right');
+      out.push({ key: 'h' + h.id, kind: 'hand', hand: h, pts, edge, side, x: (t[0] + f[0]) / 2, y: (t[1] + f[1]) / 2, ax, ay, depth: h.viewDepth, q: h.viewQ, pinch: h.pinch, mid: h.mid, pinchP: Math.max(h.pinchP, h.midP), pose: h.pose });
     }
     for (const [id, m] of this.mouse) out.push({ key: 'm' + id, kind: 'mouse', x: m.x, y: m.y, ax: m.x, ay: m.y, depth: null, q: null, pinch: m.down, mid: false, button: m.button, pinchP: m.down ? 1 : 0, wheel: m.wheel, m });
     return out;
@@ -85,7 +90,7 @@ export class Interaction {
     const app = this.app, st = this.stage;
     const pointers = this.buildPointers();
     const seen = new Set();
-    this.vis.hands = []; this.vis.charges = []; this.vis.links = [];
+    this.vis.hands = []; this.vis.charges = []; this.vis.links = []; this.vis.edge = null;
 
     for (const p of pointers) {
       seen.add(p.key);
@@ -93,7 +98,8 @@ export class Interaction {
       if (!s) { s = { mode: 'idle', was: false, wasMid: false, hold: {} }; this.state.set(p.key, s); }
       const active = p.pinch || p.mid;
       // stable drag cursor: once pinched, follow the palm (fingertips drift while pinching)
-      if (active && s.c0) { p.cx = s.c0[0] + (p.ax - s.a0[0]); p.cy = s.c0[1] + (p.ay - s.a0[1]); } else { p.cx = p.x; p.cy = p.y; }
+      const G = p.kind === 'hand' && s.mode !== 'dual' ? this.gain : 1;
+      if (active && s.c0) { p.cx = s.c0[0] + (p.ax - s.a0[0]) * G; p.cy = s.c0[1] + (p.ay - s.a0[1]) * G; } else { p.cx = p.x; p.cy = p.y; }
       // edges
       if (p.pinch && !s.was) this.onPinchStart(p, s);
       if (!p.pinch && s.was) this.onPinchEnd(p, s);
@@ -107,7 +113,7 @@ export class Interaction {
         this.setUiHover(p.key, ui);
         this.hover.set(p.key, ui ? null : (app.screen === 'scene' ? this.pick(p.x, p.y) : null));
       }
-      if (p.kind === 'hand') { this.handHolds(p, s, now, dt); this.vis.hands.push({ p, s, hover: this.hover.get(p.key) }); }
+      if (p.kind === 'hand') { this.handHolds(p, s, now, dt); this.vis.hands.push({ p, s, hover: this.hover.get(p.key) }); if (p.edge < 0.075 && (!this.vis.edge || p.edge < this.vis.edge.edge)) this.vis.edge = { edge: p.edge, side: p.side }; }
       p.m && (p.m.wheel = 0);
     }
     // pointers that vanished = release
@@ -230,8 +236,12 @@ export class Interaction {
       if (part.vel.length() < 0.6 / this.app.obj.fit) part.vel.set(0, 0, 0);   // gentle release = place, fast flick = throw
       const home = part.home.p.clone().addScaledVector(part.explode, part.e);
       const snap = part.free.p.distanceTo(home) < Math.max(part.radius * 0.55, 0.14 / this.app.obj.fit) && part.vel.length() < 2.5 / this.app.obj.fit;
-      if (snap) { part.mode = 'home'; part.free = null; this.app.sfx.snap(); this.app.ui.toast(`${part.name} locked in`); }
-      else { part.mode = 'free'; part.vel.clampLength(0, 6 / this.app.obj.fit); this.app.sfx.release(); }
+      if (snap) { part.mode = 'home'; part.free = null; part.pulse = 1; this.app.sfx.snap(); this.app.ui.toast(`${part.name} locked in`); }
+      else {
+        part.mode = 'free'; part.vel.clampLength(0, 6 / this.app.obj.fit); this.app.sfx.release();
+        // a throw tumbles: spin axis ⟂ to the flight direction, rate ∝ speed
+        part.av = part.av || new THREE.Vector3(); part.av.crossVectors(Y, part.vel).multiplyScalar(this.app.obj.fit * 1.4).clampLength(0, 9);
+      }
     }
     if (s.mode === 'rotate' || s.mode === 'dual') this.dual = null;
     s.mode = 'idle'; s.part = null; s.c0 = null; s.el = null; s.rot = null;
@@ -262,13 +272,14 @@ export class Interaction {
     const ds = pointers.filter(p => this.state.get(p.key)?.mode === 'dual' || (this.state.get(p.key)?.mode === 'rotate' && pointers.some(o => o !== p && this.state.get(o.key)?.mode === 'dual')));
     if (ds.length < 2) {
       // lone survivor of a dual becomes a rotator again
-      for (const p of ds) { const s = this.state.get(p.key); s.mode = 'rotate'; s.last = [p.cx, p.cy]; }
+      for (const p of ds) { const s = this.state.get(p.key); s.mode = 'rotate'; s.c0 = [p.cx, p.cy]; s.a0 = [p.ax, p.ay]; s.last = [p.cx, p.cy]; }
       this.dual = null; return;
     }
     const [A, B] = ds; for (const p of ds) this.state.get(p.key).mode = 'dual';
     const depthOf = p => p.depth ?? -this.rootT.pos.z;
     const wA = this.stage.toWorld(A.cx, A.cy, depthOf(A)), wB = this.stage.toWorld(B.cx, B.cy, depthOf(B));
-    if (!this.dual) { this.dual = { a0: wA, b0: wB, pos0: this.rootT.pos.clone(), q0: this.rootT.quat.clone(), s0: this.rootT.scale }; this.spin.set(0, 0); this.app.sfx.tick(); }
+    if (!this.dual) { for (const p of ds) { const s = this.state.get(p.key); s.c0 = [p.cx, p.cy]; s.a0 = [p.ax, p.ay]; }
+      this.dual = { a0: wA, b0: wB, pos0: this.rootT.pos.clone(), q0: this.rootT.quat.clone(), s0: this.rootT.scale }; this.spin.set(0, 0); this.app.sfx.tick(); }
     const D = this.dual;
     const v0 = D.b0.clone().sub(D.a0), v = wB.clone().sub(wA); v0.z *= 0.45; v.z *= 0.45;
     const ratio = v.length() / Math.max(1e-4, v0.length());
@@ -312,13 +323,34 @@ export class Interaction {
     const E = this.app.explodeTarget, st = this.stage;
     const hovered = new Set([...this.hover.values()].filter(Boolean));
     let mq = null, ws = null;
+    // Explode/assemble choreography. A big jump (button, key, fist) plays as a cascade: outer parts
+    // leave first on explode, inner parts settle first on assemble. Continuous palm-spread follows live.
+    if (Math.abs(E - this._E) > 0.25) { this._eChange = now; this._eDir = Math.sign(E - this._E); }
+    this._E = E;
+    if (!obj._ranked) { const r = [...obj.parts].sort((a, b) => b.explode.length() - a.explode.length()); r.forEach((p, i) => { p.rank = r.length > 1 ? i / (r.length - 1) : 0; p.ev = 0; p.pulse = 0; }); obj._ranked = true; }
+    const cascade = Math.min(0.42, 0.03 * obj.parts.length);
     for (const p of obj.parts) {
-      p.e += (E - p.e) * damp(p.ek, dt);
+      // critically-underdamped spring (ζ≈0.72): quick, with a small, physical-feeling settle
+      const delay = (this._eDir > 0 ? p.rank : 1 - p.rank) * cascade * 1000;
+      const target = now - this._eChange >= delay ? E : p.eHold ?? p.e;
+      if (now - this._eChange >= delay) p.eHold = E;
+      const w = 9 + (1 - p.rank) * 2, z = 0.72;
+      for (let n = 0, h = dt / 2; n < 2; n++) { p.ev += (w * w * (target - p.e) - 2 * z * w * p.ev) * h; p.e += p.ev * h; }
+      p.pulse = Math.max(0, (p.pulse || 0) - dt * 3);
       let tp, tq, ts, k = 10;
       if (p.mode === 'home') {
-        tp = _v.copy(p.home.p).addScaledVector(p.explode, p.e); tq = p.home.q; ts = 1 + (p.explodeScale - 1) * p.e;
+        // travel along a gentle arc (lift ∝ sin πe) and lean into the motion, like a real part being drawn out
+        const e = p.e, len = p.explode.length();
+        tp = _v.copy(p.home.p).addScaledVector(p.explode, e); tp.y += Math.sin(Math.PI * THREE.MathUtils.clamp(e, 0, 1)) * len * 0.14;
+        const lean = THREE.MathUtils.clamp(p.ev * 0.06, -0.12, 0.12);
+        if (Math.abs(lean) > 1e-3 && len > 1e-6) { _v2.crossVectors(Y, p.explode).normalize(); if (_v2.lengthSq() < 0.5) _v2.set(1, 0, 0); tq = _q3.setFromAxisAngle(_v2, lean).multiply(p.home.q); } else tq = p.home.q;
+        ts = (1 + (p.explodeScale - 1) * e) * (1 + 0.07 * Math.sin(p.pulse * Math.PI));
+        k = 22;
       } else if (p.mode === 'free' || p.mode === 'held') {
-        if (p.mode === 'free') { p.free.p.addScaledVector(p.vel, dt); p.vel.multiplyScalar(Math.exp(-dt * 3.2)); }
+        if (p.mode === 'free') {
+          p.free.p.addScaledVector(p.vel, dt); p.vel.multiplyScalar(Math.exp(-dt * 3.2));
+          if (p.av && p.av.lengthSq() > 1e-4) { _q.setFromAxisAngle(_v2.copy(p.av).normalize(), p.av.length() * dt); p.free.q.premultiply(_q); p.av.multiplyScalar(Math.exp(-dt * 2.2)); }
+        }
         tp = p.free.p; tq = p.free.q; ts = p.free.s.x; k = p.mode === 'held' ? 70 : 12;
       } else if (p.mode === 'inspect') {
         if (!mq) { obj.model.updateWorldMatrix(true, false); mq = obj.model.getWorldQuaternion(new THREE.Quaternion()).invert(); ws = this.modelWorldScale(); }
@@ -332,7 +364,7 @@ export class Interaction {
       p.obj.position.lerp(tp, f); p.obj.quaternion.slerp(tq, f);
       const sc = p.obj.scale.x + (ts - p.obj.scale.x) * f; p.obj.scale.setScalar(sc);
       // highlight + dimming
-      const hiT = p.mode === 'held' ? 1.0 : p.mode === 'inspect' ? 0.35 : hovered.has(p) ? 0.75 : 0;
+      const hiT = Math.max(p.mode === 'held' ? 1.0 : p.mode === 'inspect' ? 0.35 : hovered.has(p) ? 0.75 : 0, (p.pulse || 0) * 0.9);
       p.hi += (hiT - p.hi) * damp(14, dt);
       const dimT = this.inspected && p !== this.inspected ? 0.12 : 1;
       p.dim += (dimT - p.dim) * damp(8, dt);

@@ -80,7 +80,7 @@ npx serve -l 8080 .
 
 Then open **http://localhost:8080** in Chrome or Edge (best) or Safari 17+, pick an object and allow the camera.
 
-Useful URL flags: `?object=gpu` opens an object directly (ids: `anatomy gpu jet rocket reactor mechkb keyboard ssd mouse`), and `?nocam` starts in mouse/touch mode.
+Useful URL flags: `?object=gpu` opens an object directly (ids: `anatomy gpu jet rocket reactor mechkb keyboard ssd mouse`), `?nocam` starts in mouse/touch mode, `?mainthread` runs tracking without the worker, and `?workercpu` forces the CPU engine.
 
 **Phones, tablets and other people:** browsers only grant the camera on HTTPS. Drop the folder onto any static host with HTTPS (Netlify Drop, Vercel, Cloudflare Pages, GitHub Pages). No server code is needed.
 
@@ -100,7 +100,7 @@ Useful URL flags: `?object=gpu` opens an object directly (ids: `anatomy gpu jet 
 | **Hold a peace sign** (0.8 s) | Pause or resume the simulation. |
 | **Pinch any button or slider** | All on-screen controls work hands-free. |
 
-Mouse/touch: drag a part to move it, use the wheel while dragging for depth, Shift-drag to turn it, drag empty space to rotate, wheel to scale, right-drag to move, double-click to inspect, two fingers to scale and rotate. Keys: `E` explode, `R` reassemble, `Space` pause, `H` holo/solid, `B` glow, `O` occlusion, `F` mirror camera, `G` show ghost hand, `M` sound, `0` reset view, `Esc` exit inspect.
+Mouse/touch: drag a part to move it, use the wheel while dragging for depth, Shift-drag to turn it, drag empty space to rotate, wheel to scale, right-drag to move, double-click to inspect, two fingers to scale and rotate. Keys: `E` explode, `R` reassemble, `Space` pause, `H` holo/solid, `B` glow, `O` occlusion, `F` mirror camera, `G` show ghost hand, `M` sound, `T` record tracking log, `0` reset view, `Esc` exit inspect.
 
 **Hand occlusion** (button or `O`): your real hand hides the hologram wherever it's *in front* of it, and the hologram covers your hand when you reach *behind* it. Modes: **Precise** (skin-accurate edges, default on GPU), **Shape** (fast, default on CPU), **Off**. Press `G` to see the invisible "ghost hand" for debugging.
 
@@ -112,16 +112,37 @@ Mouse/touch: drag a part to move it, use the wheel while dragging for depth, Shi
 
 Pipeline per frame, in `js/tracker.js` and `js/interaction.js`:
 
-1. **Detection**: MediaPipe HandLandmarker (GPU delegate, CPU fallback) runs once per *new* camera frame, for 2 hands, returning 21 image-space and 21 metric (world) landmarks per hand.
+1. **Detection off the main thread**: MediaPipe HandLandmarker runs in a **Web Worker** (`js/trackworker.js`). Each camera frame is handed over as a zero-copy `ImageBitmap`, one in flight at a time, so rendering never waits on the neural net. On first start it **benchmarks GPU vs CPU** for about a second and keeps the faster one (many integrated GPUs are slower than the CPU here). If workers are unavailable it falls back to the main thread automatically. Results carry their capture timestamp, so filtering uses real camera time, not arrival time.
 2. **One-Euro filtering**, vector form: one speed estimate per joint keeps x/y/z coherent. Heavy smoothing when still (no jitter), near-zero lag when moving fast.
-3. **Inter-frame prediction**: the camera gives about 30 Hz while the display runs at 60–120 Hz. Between camera frames each joint is dead-reckoned forward (capped at 50 ms), which removes the 30 Hz "staircase", then a 16 ms follow filter gives sub-pixel continuity.
+3. **Speed-gated prediction**: between camera frames each joint is dead-reckoned forward, but **only while the hand actually moves** (smoothstep on palm speed). A resting hand gets zero prediction, so noise is never amplified into jitter. A short follow filter then gives sub-pixel continuity.
 4. **Metric depth from one webcam**: distance = focal length × real bone length ÷ bone length in pixels, using the *least foreshortened* of five palm segments, so tilting your hand does not make it "jump" backwards. The virtual camera FOV is matched to the webcam so hand and hologram share one metric space.
-5. **Pinch detection on metric 3D landmarks** (thumb–tip distance ÷ palm length): scale- and distance-invariant, with **hysteresis** (on < 0.30, off > 0.46) and a 2-frame debounce. A fist can never register as a pinch.
-6. **Palm-anchored dragging**: fingertips drift as a pinch closes. Once pinched, motion follows the palm centroid instead, so a grabbed part doesn't twitch on grab or release.
-7. **Grace period**: a hand that vanishes for under 260 ms keeps its identity and its grip, so a brief tracking dropout never drops your part.
-8. **Throw velocity** comes from 45–260 ms *before* release, ignoring the frames where fingers unclench (otherwise every release becomes an accidental throw).
-9. **Forgiving picking**: a precise raycast, with a fallback to the nearest projected part within a tolerance radius.
-10. **Hold gestures** (fist, peace) need a sustained, debounced pose plus a visible charge ring, so normal hand movement doesn't trigger them.
+5. **Fused pinch detection**: the metric 3D thumb–index ratio is combined with the 2D image ratio when the palm faces the camera (where MediaPipe's depth is weakest), with **hysteresis** (on < 0.32, off > 0.48). Release must be sustained for about 50 ms, and a fast, motion-blurred hand needs a wider opening to release, so **fast moves don't drop the part**. A fist can never register as a pinch.
+6. **Palm-anchored dragging with motion gain**: once pinched, motion follows the palm centroid (fingertips drift as a pinch closes). Hand motion is amplified **1.4×**, so you can reach the whole scene **without leaving the camera's view**. Two-hand gestures re-anchor cleanly when the gain switches.
+7. **Adaptive grace period**: a lost hand keeps its identity and grip for at least 3 detection intervals (longer while pinching), so the grace period scales with how fast your device detects. A brief dropout never drops your part.
+8. **Edge warning**: when a hand nears the frame edge, that side glows and a hint asks you to move toward the center, *before* tracking is lost.
+9. **Throw velocity** comes from 45–260 ms *before* release, ignoring the frames where fingers unclench (otherwise every release becomes an accidental throw).
+10. **Forgiving picking**: a precise raycast, with a fallback to the nearest projected part within a tolerance radius.
+11. **Hold gestures** (fist, peace) need a sustained, debounced pose plus a visible charge ring, so normal hand movement doesn't trigger them.
+12. **Adaptive quality governor**: if the frame rate drops below about 42 fps, render resolution steps down (and occlusion falls back to Shape mode); it steps back up when there's headroom. Smoothness always wins.
+
+### Animation
+
+Exploding and reassembling is **spring-driven** (damping about 0.72, slightly underdamped): parts overshoot a hair and settle like real mass. Parts leave **in a cascade**, outer shells first and the core last, each on a small arc with a slight lean. Snapping a part home gives a pulse; a thrown part tumbles with its spin.
+
+### Measured improvement
+
+On the same recorded real-hand video, in the same software-rendered test machine (absolute numbers are low because it has no GPU; the ratios are what matter):
+
+| | Before | After |
+|---|---|---|
+| Render frame rate | 2.4 fps | **14.1 fps** (5.9×) |
+| Worst frame | 567 ms | **83 ms** |
+| Same, with occlusion on | 1.3 fps, 4 s stalls | **14.1 fps, 83 ms max** |
+| Hand kept: near the frame edge | 77% | **100%** |
+| Hand kept: fast, blurred motion | 42% | **99%** |
+| Jitter, hand at rest | 0.7–1.35 px | **0.2–0.35 px** |
+
+**Tracking feels off on your setup?** Press **`T`** to record. Move your hand through the problem, press `T` again, and a small JSON file downloads. It holds **only hand joint coordinates and timings, never camera images**. Attach it to an issue.
 
 ### Hand occlusion (`js/occlusion.js`)
 
@@ -167,7 +188,8 @@ Limits: one model at a time. Parts are what the file says they are: a model expo
 index.html            app shell + HUD
 css/style.css         holographic UI
 js/main.js            app core: camera, loop, actions
-js/tracker.js         MediaPipe → filtering → features → gestures
+js/tracker.js         worker/engine management → filtering → features → gestures
+js/trackworker.js     MediaPipe hand detection in a Web Worker (GPU/CPU auto-benchmark)
 js/interaction.js     grab / throw / rotate / two-hand / palms / inspect / UI pinch
 js/stage.js           renderer, AR camera, video backdrop + contrast dimming, bloom, projector base
 js/materials.js       hologram shader (fresnel, scanlines, sweep), solid PBR, glow, plume, particles
@@ -211,7 +233,7 @@ Parts are auto-centred, auto-scaled and get both hologram and solid materials; e
 - **Depth is estimated from one camera.** It's metric and stable (about ±5 mm noise), but absolute distance assumes an average hand size, so very large or small hands feel slightly faster or slower in depth.
 - **Models are procedural educational approximations**, not CAD-accurate teardowns. The arc reactor and its physics are fictional, and "Arc Reactor" / Iron Man are Marvel trademarks: rename it before any commercial use.
 - **Hands look swapped?** Some webcam drivers already flip the picture, and a browser can't detect that. Press **Mirror** (F) once; the choice is remembered for that camera.
-- **Performance depends on the GPU.** On weak laptops turn **Glow off** (B). Hand tracking runs at about 30 Hz on typical integrated GPUs.
+- **Performance depends on the GPU.** On weak laptops turn **Glow off** (B). Hand tracking runs at about 30 Hz on typical integrated GPUs; the quality governor lowers render resolution automatically if needed.
 
 ## Roadmap ideas
 

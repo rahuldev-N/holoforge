@@ -9,6 +9,16 @@ export class Overlay {
   draw(vis, app) {
     const g = this.g; g.setTransform(this.pr, 0, 0, this.pr, 0, 0); g.clearRect(0, 0, innerWidth, innerHeight);
     if (!app.settings.showHands) return;
+    // edge warning: the hand is about to leave the camera's view (tracking drops there)
+    if (vis.edge && app.screen === 'scene') {
+      const W = innerWidth, H = innerHeight, a = Math.min(1, (0.075 - vis.edge.edge) / 0.05), side = vis.edge.side, t = performance.now() / 300;
+      const grd = side === 'left' ? g.createLinearGradient(0, 0, 90, 0) : side === 'right' ? g.createLinearGradient(W, 0, W - 90, 0) : side === 'top' ? g.createLinearGradient(0, 0, 0, 90) : g.createLinearGradient(0, H, 0, H - 90);
+      grd.addColorStop(0, `rgba(${HOT},${0.55 * a * (0.8 + 0.2 * Math.sin(t))})`); grd.addColorStop(1, `rgba(${HOT},0)`);
+      g.fillStyle = grd; g.fillRect(0, 0, W, H);
+      const msg = 'Move your hand toward the center', tw = 270;
+      const [mx, my] = side === 'left' ? [24, H / 2] : side === 'right' ? [W - 24 - tw, H / 2] : side === 'top' ? [W / 2 - tw / 2, 110] : [W / 2 - tw / 2, H - 140];
+      g.globalAlpha = a; this.tag(mx, my, msg, HOT); g.globalAlpha = 1;
+    }
     g.lineCap = 'round'; g.lineJoin = 'round';
     const ghost = app.occluder && app.occluder.mode !== 'off' && app.camState === 'on' ? 0.4 : 1;
     for (const { p, s, hover } of vis.hands) {

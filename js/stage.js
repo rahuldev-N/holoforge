@@ -96,6 +96,8 @@ export class Stage {
     if (on) { const t = new THREE.VideoTexture(this.video); t.colorSpace = THREE.SRGBColorSpace; t.minFilter = THREE.LinearFilter; this.bgUniforms.uTex.value = t; }
     this.bgUniforms.uHas.value = on ? 1 : 0; this.resize();
   }
+  // adaptive quality: render resolution cap (the governor in main.js picks it from the measured frame rate)
+  setPixelCap(cap) { const pr = Math.min(devicePixelRatio, cap); if (Math.abs(pr - this.renderer.getPixelRatio()) < 0.01) return; this.renderer.setPixelRatio(pr); this.composer.setPixelRatio?.(pr); this.resize(); }
   setMirror(m) { this.mirror = m; this.bgUniforms.uMirror.value = m ? 1 : 0; }
 
   resize() {

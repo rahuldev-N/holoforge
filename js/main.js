@@ -181,7 +181,7 @@ class App {
     $('bHelpClose').onclick = () => $('help').classList.add('hidden');
     $('bBack').onclick = () => this.backToLauncher();
     $('bFlip').onclick = () => { this._mirrorHint = false; this.setMirror(!this.stage.mirror); };
-    $('bOcc').onclick = () => this.setOcclusion({ precise: 'shape', shape: 'off', off: 'precise' }[this.occluder.mode]);
+    $('bOcc').onclick = () => { this._occlUser = true; this._occlAuto = false; this.setOcclusion({ precise: 'shape', shape: 'off', off: 'precise' }[this.occluder.mode]); };
     $('bExplode').onclick = () => this.setExplode(1);
     $('bAssemble').onclick = () => this.reassemble();
     $('bReset').onclick = () => { this.interaction.resetView(); this.ui.toast('View reset'); };
@@ -202,10 +202,37 @@ class App {
       else if (k === 'm') $('bSound').click();
       else if (k === 'o') $('bOcc').click();
       else if (k === 'f') $('bFlip').click();
+      else if (k === 't') this.toggleRecord();
       else if (k === 'g') { this.occluder.debug = !this.occluder.debug; this.ui.toast(this.occluder.debug ? 'Ghost hand visible (debug)' : 'Ghost hand hidden'); }
       else if (k === '0') $('bReset').click();
       else if (k === 'escape') { $('help').classList.add('hidden'); this.interaction.endInspect(); }
     });
+  }
+
+  // ------------------------------------------------ tracking recorder (hand joints + timings only, never images)
+  toggleRecord() {
+    const tr = this.tracker;
+    if (!tr.rec) { tr.rec = []; this._recT = performance.now(); this.ui.toast('● Recording hand tracking. Move naturally, press T again to save', 4000); return; }
+    const data = { app: 'HoloForge', v: 2, ua: navigator.userAgent, video: [this.video.videoWidth, this.video.videoHeight], mirror: this.stage.mirror, delegate: tr.delegate, mode: tr.mode, fps: Math.round(this.fps), frames: tr.rec };
+    tr.rec = null;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    a.download = `holoforge-tracking-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    this.ui.toast(`Saved ${data.frames.length} tracking frames`, 3000);
+  }
+  // ------------------------------------------------ adaptive quality governor
+  govern(dt, now) {
+    const G = this._gov || (this._gov = { level: 0, acc: 0, n: 0, t: now, okSince: now, changed: now });
+    G.acc += dt; G.n++;
+    if (now - G.t < 1500) return;
+    const fps = G.n / G.acc; G.acc = 0; G.n = 0; G.t = now;
+    const caps = [1.75, 1.4, 1.1, 0.9, 0.75];
+    if (fps < 42 && G.level < caps.length - 1 && now - G.changed > 2500) { G.level++; G.changed = now; }
+    else if (fps > 57 && G.level > 0 && now - G.changed > 8000) { G.level--; G.changed = now; }
+    this.stage.setPixelCap(caps[G.level]);
+    // the skin-segmentation model is the most expensive extra: fall back to shape occlusion when struggling
+    if (G.level >= 2 && this.occluder.mode === 'precise' && !this._occlUser) { this.setOcclusion('shape', true); this._occlAuto = true; }
+    if (G.level === 0 && this._occlAuto) { this._occlAuto = false; this.setOcclusion('precise', true); }
+    this.quality = G.level;
   }
 
   // ------------------------------------------------ frame loop
@@ -215,6 +242,7 @@ class App {
     this.fps += (1 / dt - this.fps) * 0.05;
     SHARED.uTime.value += dt;
     this.tracker.update(now); this.tracker.sample(dt, now);
+    if (this.screen === 'scene') this.govern(dt, now);
     this.interaction.update(dt, now);
     this.occluder.update(now, this.screen === 'scene' && this.tracker.hands.length > 0);
     const st = this.stage;
@@ -231,7 +259,7 @@ class App {
     this.overlay.draw(this.interaction.vis, this);
     if ((this._fpsT = (this._fpsT || 0) + dt) > 0.5) {
       this._fpsT = 0;
-      $('fps').innerHTML = `${Math.round(this.fps)} fps` + (this.camState === 'on' ? `<br>track ${Math.round(this.tracker.detectFps)} Hz · ${this.tracker.latency.toFixed(1)} ms · hands ${this.tracker.hands.length}` : '')
+      $('fps').innerHTML = `${Math.round(this.fps)} fps` + (this.camState === 'on' ? `<br>track ${Math.round(this.tracker.detectFps)} Hz · ${this.tracker.latency.toFixed(1)} ms · ${this.tracker.delegate} · ${this.tracker.mode === 'worker' ? 'bg thread' : 'main thread'} · hands ${this.tracker.hands.length}` + (this.tracker.rec ? ' · ● REC' : '') + (this.quality ? `<br>quality step ${this.quality}` : '') : '')
         + (this.occluder.mode === 'precise' && this.occluder.segmenter ? `<br>occlusion ${this.occluder.maskKind} ${Math.round(this.occluder.segHz)} Hz · ${this.occluder.segMs.toFixed(1)} ms` : '');
     }
   }
