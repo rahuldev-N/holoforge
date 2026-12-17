@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: ▶ Try the live demo
+    url: https://holoforge-ar.netlify.app
+    about: Open HoloForge in your browser (Chrome or Edge with a webcam works best).
