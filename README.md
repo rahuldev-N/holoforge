@@ -32,9 +32,21 @@ Pick an object and your webcam feed becomes a holographic workbench. The object 
 
 > **Heads-up:** this is a hobby project made for fun and learning, not a polished product. The models are simplified approximations, not real engineering CAD. The code is plain HTML + JavaScript with **no framework and no build step**, so it's easy to read, change and remix. Fork it and make it yours!
 
-**Built-in objects:** Human anatomy · Graphics card · Turbofan jet engine · Rocket engine · Arc reactor (sci-fi fan concept) · Mechanical keyboard · Membrane keyboard · NVMe SSD · Wireless mouse. You can also **drop in your own `.glb` / `.gltf` 3D model**.
+**Built-in objects:** Human anatomy · Graphics card · Turbofan jet engine (44 real parts, see below) · Rocket engine · Arc reactor (sci-fi fan concept) · Mechanical keyboard · Membrane keyboard · NVMe SSD · Wireless mouse. You can also **drop in your own `.glb` / `.gltf` 3D model**.
 
 Everything (three.js, MediaPipe, the hand model) is bundled in this repo and runs locally. Camera frames never leave your device.
+
+**The jet engine is complete inside.** It is a high-bypass, two-spool turbofan of the CFM56 / LEAP / GE90 family with **44 separate, grabbable parts**:
+- **Nacelle:** inlet cowl, left/right fan cowls, core cowls, and a **working cascade thrust reverser**. Press *Deploy reverser*: the sleeve slides back, 10 blocker doors swing into the duct, and the airflow turns forward.
+- **Fan:** spinner, 22 swept airfoil fan blades on their disk, Kevlar containment case, outlet guide vanes, and the fan frame.
+- **Compression:** booster rotor and stators, a 10-stage HP compressor rotor, and a stator case with variable-vane levers and unison rings.
+- **Combustion:** diffuser case, annular liner with 20 swirler cups and dilution holes, 20 fuel nozzles with their manifold, and 2 igniter plugs.
+- **Turbines:** HPT stage-1 nozzle, 2-stage HP turbine, HPT case with active clearance control, 5-stage LP turbine with stators, turbine rear frame, core nozzle, and plug.
+- **Shafts and bearings:** N1 and N2 shafts and bearings No.1 to No.5, with the forward and aft sumps.
+- **Accessory drive:** inlet gearbox and radial drive shaft, plus the accessory gearbox with its 13-gear train (the gears spin with N2).
+- **Accessories:** air turbine starter, fuel pump with HMU, IDG generator, lube pump, hydraulic pump, oil tank, FADEC, and the engine mounts.
+
+Every blade row uses real cambered, twisted airfoils. Each part explains what it does, with typical real-world specs.
 
 ## Screenshots
 

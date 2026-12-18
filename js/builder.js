@@ -59,6 +59,46 @@ export const G = {
     const out = []; for (let i = 0; i < n; i++) { const a = phase + i / n * Math.PI * 2; const g = geo.clone(); if (face) g.rotateY(-a); g.translate(Math.cos(a) * R, y, Math.sin(a) * R); out.push(strip(g)); }
     return mergeGeometries(out);
   },
+  // ring of n real airfoil blades around the X axis: NACA-style thickness + camber, lofted root→tip with
+  // twist (stagger, radians from axial), chord taper, sweep and lean, wrapped onto the annulus
+  airfoils: (n, rIn, rOut, o = {}) => {
+    const { chord = [0.1, 0.1], thick = 0.08, stagger = [0.6, 0.6], camber = 0.06, sweep = 0, lean = 0, S = 3, M = 7, phase = 0, x = 0, tip = true } = o;
+    const ring = 2 * M - 2, us = Array.from({ length: M }, (_, k) => (1 - Math.cos(Math.PI * k / (M - 1))) / 2), sec = [];
+    for (let j = 0; j <= S; j++) {
+      const t = j / S, r = rIn + (rOut - rIn) * t, c = chord[0] + (chord[1] - chord[0]) * t, g = stagger[0] + (stagger[1] - stagger[0]) * t;
+      const pt = (u, s) => {
+        const yt = 5 * thick * c * (0.2969 * Math.sqrt(u) - 0.126 * u - 0.3516 * u * u + 0.2843 * u ** 3 - 0.1015 * u ** 4), yc = camber * c * 4 * u * (1 - u);
+        const a = (u - 0.5) * c, b = yc + s * yt;
+        return [a * Math.cos(g) - b * Math.sin(g) + x + sweep * t * t, a * Math.sin(g) + b * Math.cos(g) + lean * t * t, r];
+      };
+      const pts = []; for (let k = 0; k < M; k++) pts.push(pt(us[k], 1)); for (let k = M - 2; k >= 1; k--) pts.push(pt(us[k], -1));
+      sec.push(pts);
+    }
+    const per = (S + 1) * ring + (tip ? 1 : 0), pos = new Float32Array(n * per * 3), idx = []; let v = 0;
+    const put = (X, Z, r, base) => { const f = base + Z / r; pos[v * 3] = X; pos[v * 3 + 1] = r * Math.cos(f); pos[v * 3 + 2] = r * Math.sin(f); v++; };
+    for (let i = 0; i < n; i++) {
+      const base = phase + i / n * Math.PI * 2, b0 = v;
+      for (let j = 0; j <= S; j++) for (const [X, Z, r] of sec[j]) put(X, Z, r, base);
+      for (let j = 0; j < S; j++) for (let k = 0; k < ring; k++) { const a = b0 + j * ring + k, b = b0 + j * ring + (k + 1) % ring; idx.push(a, b, b + ring, a, b + ring, a + ring); }
+      if (tip) {
+        const s = sec[S]; let cx = 0, cz = 0; for (const p of s) { cx += p[0]; cz += p[1]; }
+        const t0 = b0 + S * ring, c0 = v; put(cx / ring, cz / ring, s[0][2], base);
+        for (let k = 0; k < ring; k++) idx.push(t0 + k, c0, t0 + (k + 1) % ring);
+      }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(v * 2), 2)); g.setIndex(idx); g.computeVertexNormals(); return g;
+  },
+  // spur gear, axis along X
+  gear: (r, teeth, w, depth = r * 0.14, bore = r * 0.3) => {
+    const sh = new THREE.Shape(), st = Math.PI * 2 / teeth, P = (rr, a) => [rr * Math.cos(a), rr * Math.sin(a)];
+    for (let t = 0; t < teeth; t++) {
+      const a = t * st, q = [P(r - depth / 2, a), P(r + depth / 2, a + st * 0.22), P(r + depth / 2, a + st * 0.45), P(r - depth / 2, a + st * 0.67)];
+      q.forEach(([x, y], k) => (t === 0 && k === 0 ? sh.moveTo(x, y) : sh.lineTo(x, y)));
+    }
+    sh.closePath(); const h = new THREE.Path(); h.absarc(0, 0, bore, 0, Math.PI * 2, true); sh.holes.push(h);
+    return new THREE.ExtrudeGeometry(sh, { depth: w, bevelEnabled: false, curveSegments: 10 }).translate(0, 0, -w / 2).rotateY(Math.PI / 2);
+  },
   deform: (geo, fn) => { const p = geo.attributes.position, v = new THREE.Vector3(); for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); fn(v); p.setXYZ(i, v.x, v.y, v.z); } geo.computeVertexNormals(); return geo; },
 };
 
